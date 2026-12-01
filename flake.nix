@@ -240,7 +240,7 @@
             };
 
           # Guest nix only trusts its own closure; bake the dev shells in so `nix develop` serves
-          # them from the host store instead of refetching.
+          # them from the store image instead of refetching.
           devShellClosure = {
             system.extraDependencies = map (s: s.inputDerivation) devShells;
           };
@@ -279,6 +279,9 @@
                   hostPreLaunch = ''
                     if [ -n "''${AGENT_VM_STAGE:-}" ]; then ln -sfn "$AGENT_VM_STAGE" agent; fi
                   '';
+                  # A host-store virtiofs share pins one host fd per guest-cached inode; unprivileged
+                  # virtiofsd can't use file handles, so store-heavy guests hit ENFILE.
+                  storeBacking = "image";
                   storeOverlayBacking = "disk";
                   storeSize = 32768;
                   extraShares = [
