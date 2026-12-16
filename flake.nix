@@ -92,15 +92,26 @@
                 };
                 sourceRoot = ".";
                 dontStrip = true; # bun single-file binary: stripping drops the embedded app
-                nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-                installPhase = "install -Dm755 opencode $out/bin/opencode";
+                nativeBuildInputs = [
+                  pkgs.autoPatchelfHook
+                  pkgs.makeWrapper
+                ];
+                # opencode reads the clipboard natively (dlopened libxcb), so it gets the guest's
+                # clipboard X server; DISPLAY stays out of the global env to keep Claude on the xclip shim.
+                installPhase = ''
+                  install -Dm755 opencode $out/libexec/opencode
+                  makeWrapper $out/libexec/opencode $out/bin/opencode \
+                    --set DISPLAY :0 --prefix LD_LIBRARY_PATH : ${pkgs.libxcb}/lib
+                '';
               };
-              # Claude's Ctrl+V runs `xclip ... -o -t TARGETS`, then `-t image/png`; opencode only
-              # `-t image/png -o`. Each read fetches the host clipboard's PNG; text and copying are refused.
+              # Claude's Ctrl+V runs `xclip ... -o -t TARGETS`, then `-t image/png`. Each read
+              # fetches the host clipboard's PNG; text and copying are refused.
               xclip = pkgs.writeShellScriptBin "xclip" ''
                 fetch_host_png() {
                   [ -f "${stage}/tty" ] || exit 1
-                  rm -f "${stage}/clip"
+                  # Unlink first: the guest keeps a stale dentry of the request the host already
+                  # removed, and writing through it lands in a deleted host file the launcher never sees.
+                  rm -f "${stage}/clip" "${stage}/clip-request"
                   : > "${stage}/clip-request"
                   for _ in {1..28}; do
                     [ -e "${stage}/clip" ] && break
@@ -114,6 +125,69 @@
                   *" -t image/png "*) fetch_host_png && exec cat "${stage}/clip" ;;
                   *) exit 1 ;;
                 esac
+              '';
+              # Owns the guest X CLIPBOARD and answers each read with the host's PNG, fetched
+              # through the xclip shim. Large images go out in INCR chunks.
+              clipboardOwner = pkgs.writeScript "agent-vm-clipboard-owner" ''
+                #!${pkgs.python3.withPackages (ps: [ ps.xlib ])}/bin/python3
+                import subprocess, time
+                from Xlib import X, Xatom, display
+                from Xlib.protocol import event
+
+                d = display.Display()
+                w = d.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+                CLIPBOARD, TARGETS, PNG, INCR = (d.intern_atom(n) for n in ("CLIPBOARD", "TARGETS", "image/png", "INCR"))
+                chunk_size = d.display.info.max_request_length * 4 - 1024
+                png, fetched_at = b"", 0.0
+                incr = {}
+
+
+                def host_png():
+                    # TARGETS and the image/png read that follows it share one fetch.
+                    global png, fetched_at
+                    if time.monotonic() - fetched_at > 2:
+                        png = subprocess.run(["${xclip}/bin/xclip", "-selection", "clipboard", "-o", "-t", "image/png"],
+                                             capture_output=True).stdout
+                        fetched_at = time.monotonic()
+                    return png
+
+
+                def answer(e):
+                    prop = e.property or e.target
+                    if e.target == TARGETS:
+                        e.requestor.change_property(prop, Xatom.ATOM, 32, [TARGETS, PNG] if host_png() else [TARGETS])
+                    elif e.target == PNG and host_png():
+                        if len(png) <= chunk_size:
+                            e.requestor.change_property(prop, PNG, 8, png)
+                        else:
+                            e.requestor.change_attributes(event_mask=X.PropertyChangeMask)
+                            e.requestor.change_property(prop, INCR, 32, [len(png)])
+                            incr[(e.requestor.id, prop)] = (e.requestor, png)
+                    else:
+                        prop = X.NONE
+                    e.requestor.send_event(event.SelectionNotify(
+                        time=e.time, requestor=e.requestor, selection=e.selection, target=e.target, property=prop))
+
+
+                def send_next_chunk(e):
+                    requestor, rest = incr.pop((e.window.id, e.atom))
+                    requestor.change_property(e.atom, PNG, 8, rest[:chunk_size])
+                    if rest:
+                        incr[(e.window.id, e.atom)] = (requestor, rest[chunk_size:])
+
+
+                w.set_selection_owner(CLIPBOARD, X.CurrentTime)
+                d.flush()
+                while True:
+                    e = d.next_event()
+                    if e.type == X.SelectionRequest:
+                        answer(e)
+                    elif e.type == X.PropertyNotify and e.state == X.PropertyDelete and (e.window.id, e.atom) in incr:
+                        send_next_chunk(e)
+                    elif e.type == X.SelectionClear:
+                        # A guest copy took the selection; take it back so the next paste still reaches the host.
+                        w.set_selection_owner(CLIPBOARD, X.CurrentTime)
+                    d.flush()
               '';
             in
             {
@@ -144,6 +218,19 @@
                     [ "$(stty -F /dev/ttyS0 size)" = "$want" ] && continue
                     stty -F /dev/ttyS0 rows "''${want% *}" cols "''${want#* }"
                   done
+                '';
+              };
+              # The clipboard X server opencode's wrapper points at; interactive sessions only.
+              systemd.services.agent-vm-clipboard = {
+                wantedBy = [ "multi-user.target" ];
+                unitConfig.RequiresMountsFor = [ stage ];
+                unitConfig.ConditionPathExists = "${stage}/tty";
+                serviceConfig.User = user;
+                serviceConfig.Restart = "on-failure";
+                script = ''
+                  ${pkgs.xvfb}/bin/Xvfb :0 -nolisten tcp -screen 0 64x64x24 &
+                  while [ ! -S /tmp/.X11-unix/X0 ]; do sleep 0.1; done
+                  DISPLAY=:0 exec ${clipboardOwner}
                 '';
               };
               # Its Include points into the host-shared /nix/store, whose squashed owner ssh rejects.
