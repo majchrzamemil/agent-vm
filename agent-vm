@@ -113,10 +113,13 @@ sync_agents() {
         fi
     fi
 
-    # Guest opencode follows the host's @opencode-ai/plugin, so host plugins keep working in the VM.
-    opencode=$({ jq -r .version "$oc_config/node_modules/@opencode-ai/plugin/package.json" ||
-        jq -r '.dependencies["@opencode-ai/plugin"] // empty' "$oc_config/package.json"; } 2>/dev/null) || true
-    opencode=${opencode#[~^]}
+    # Guest opencode follows the host's binary (and its models); the plugin package lags behind it.
+    opencode=$(opencode --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1) || true
+    if [[ -z $opencode ]]; then
+        opencode=$({ jq -r .version "$oc_config/node_modules/@opencode-ai/plugin/package.json" ||
+            jq -r '.dependencies["@opencode-ai/plugin"] // empty' "$oc_config/package.json"; } 2>/dev/null) || true
+        opencode=${opencode#[~^]}
+    fi
     if [[ -n $opencode ]] && ! grep -q "version = \"$opencode\"" "$SELF_DIR/flake.nix"; then
         hash=$(nix store prefetch-file --json \
             "https://github.com/anomalyco/opencode/releases/download/v$opencode/opencode-linux-x64.tar.gz" 2>/dev/null |
@@ -215,6 +218,9 @@ oc_state=${XDG_STATE_HOME:-$HOME/.local/state}/opencode
 mkdir -p "$stage/opencode/config" "$stage/opencode/data" "$stage/opencode/state"
 # model.json holds the recently used model, which the guest would otherwise pick at random.
 if [[ -f $oc_state/model.json ]]; then cp "$oc_state/model.json" "$stage/opencode/state/"; fi
+# The host's resolved model list (models.dev snapshot), so the guest sees newly added models.
+oc_models=${XDG_CACHE_HOME:-$HOME/.cache}/opencode/models.json
+if [[ -f $oc_models ]]; then cp --reflink=auto "$oc_models" "$stage/opencode/models.json"; fi
 if [[ -d $oc_config ]]; then
     cp -a --reflink=auto "$oc_config/." "$stage/opencode/config/"
     rm -f "$stage/opencode/config/service.json"

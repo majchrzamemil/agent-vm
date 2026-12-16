@@ -82,13 +82,13 @@
               claude-code = pkgs.claude-code.override {
                 manifest = builtins.fromJSON (builtins.readFile ./claude-manifest.json);
               };
-              # Pinned to a release so host plugins built against @opencode-ai/plugin keep working.
+              # Pinned to the host's opencode release so plugins and models keep working in the VM.
               opencode = pkgs.stdenv.mkDerivation rec {
                 pname = "opencode";
-                version = "1.19.5";
+                version = "2.5.1";
                 src = pkgs.fetchurl {
                   url = "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz";
-                  hash = "sha256-WIMQozb6O53zaz8CJbJvZ51FPvqtDPPWbDZR7z7BZHo=";
+                  hash = "sha256-RPufs95hHJjqQqH1tfwBaVIET2mvr9OSuG+Ge2QpHe8=";
                 };
                 sourceRoot = ".";
                 dontStrip = true; # bun single-file binary: stripping drops the embedded app
@@ -128,6 +128,8 @@
                 "L+ ${home}/.local/state/opencode - - - - ${stage}/opencode/state"
               ];
               environment.variables.OPENCODE_DISABLE_AUTOUPDATE = "1";
+              # The launcher copies the host's models.json here so the guest sees the same models.
+              environment.variables.OPENCODE_MODELS_PATH = "${stage}/opencode/models.json";
               # The host's TERM (tmux, ghostty, kitty, ...) is passed through to the console.
               environment.enableAllTerminfo = true;
               # Applies the host terminal size the launcher mirrors into the stage; setting it makes

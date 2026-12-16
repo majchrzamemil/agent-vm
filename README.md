@@ -78,7 +78,7 @@ Headless runs stop after `--timeout` seconds (default 4 h).
   - from `~/.claude`: `CLAUDE.md`, `skills/`, `agents/`, `commands/`, `hooks/`, `plugins/`, `output-styles/`
   - `settings.json`, with `env`, `sandbox` and `hooks` removed, because host hook binaries are not in the guest
   - a minimal `.claude.json`: onboarding done and the workspace trusted. Your host `~/.claude.json` is never copied.
-  - opencode: all of `~/.config/opencode` except `service.json`, plus `~/.local/state/opencode/model.json` (the recently used model)
+  - opencode: all of `~/.config/opencode` except `service.json`, plus `~/.local/state/opencode/model.json` (the recently used model) and the host's `~/.cache/opencode/models.json` model list (so new models appear in the guest)
   - opencode `auth.json`, which holds every opencode provider login. It is copied in only, so token refreshes in the guest never reach the host. `--no-secrets` leaves it out. Literal keys in `opencode.json` still go in.
   - `user.name` and `user.email` from your host git config.
 - **Memory (`projects/*/memory`):**
@@ -92,7 +92,7 @@ Headless runs stop after `--timeout` seconds (default 4 h).
   - The whole directory is replaced on exit, so of two concurrent launches in one workspace only the last to exit keeps its sessions.
 - **Guest agent versions follow the host:**
   - Claude Code is pinned by `claude-manifest.json` to the host's `claude --version`.
-  - opencode is pinned in `flake.nix` to the host's installed `@opencode-ai/plugin` version, so host plugins keep working.
+  - opencode is pinned in `flake.nix` to the host's `opencode --version`, so the guest runs the same release and receives the same models.
   - Every launch re-pins both and leaves the change uncommitted in this repo. `--no-update` skips this.
   - A missing host tool or a failed download keeps the old pin and does not stop the launch.
 - **Updating:** `agent-vm update-deps` bumps the flake inputs to their latest revisions, re-pins both agents, then builds a bare VM to check.
