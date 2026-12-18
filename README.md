@@ -29,6 +29,7 @@ mkdir -p ~/.config/agent-vm/ssh
 ssh-keygen -t ed25519 -f ~/.config/agent-vm/ssh/id_ed25519 -C agent-vm
 ```
 
+- YubiKey instead: put the FIDO key handle at `~/.config/agent-vm/ssh/id_ed25519_sk` (it wins over `id_ed25519`). The handle is useless without the token; every guest signature needs touch, plus PIN with `verify-required`. The dedicated agent prompts on the host through `SSH_ASKPASS`, which must be set where you run `agent-vm`. The agent keeps the environment of the launch that started it.
 - Each launch loads it into a separate `ssh-agent` (`$XDG_RUNTIME_DIR/agent-vm-ssh.sock`), which nix-vm forwards over vsock. The key file never enters the guest, so the guest can sign while it runs but cannot copy the key.
 - The host's own `SSH_AUTH_SOCK` is never forwarded. The key is removed from the dedicated agent when the last launch using it exits; a passphrase-protected key prompts on each first load.
 - `--no-secrets` leaves the agent out.

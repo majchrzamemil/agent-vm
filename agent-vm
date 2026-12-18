@@ -280,7 +280,10 @@ save_sessions() {
     rm -rf "$oc_sessions" && mv "$tmp" "$oc_sessions"
 }
 # A dedicated ssh-agent holds only the agent key; the guest gets signatures over vsock, never the key.
-ssh_key=${XDG_CONFIG_HOME:-$HOME/.config}/agent-vm/ssh/id_ed25519
+ssh_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-vm/ssh
+# A FIDO key handle wins: each signature then needs PIN/touch, prompted on the host via SSH_ASKPASS.
+ssh_key=$ssh_dir/id_ed25519_sk
+[[ -f $ssh_key ]] || ssh_key=$ssh_dir/id_ed25519
 ssh_sock=${XDG_RUNTIME_DIR:-$HOME/.cache/agent-vm}/agent-vm-ssh.sock
 # nix-vm's relay outlives the VM, so the key leaves the agent once no launch uses it.
 drop_ssh_key() {
