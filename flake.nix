@@ -21,6 +21,8 @@
       lib.mkAgentVm =
         {
           user,
+          # The host's system; the guest runs the same architecture under KVM.
+          system ? "x86_64-linux",
           home ? "/home/${user}",
           configDir,
           vcpu ? 4,
@@ -32,6 +34,8 @@
         }:
         let
           workspaceMount = "/mnt/workspace";
+          # qemu's serial console: the 8250 UART on x86, the PL011 on the aarch64 `virt` machine.
+          serialConsole = if system == "aarch64-linux" then "ttyAMA0" else "ttyS0";
           # Per-launch stage the launcher builds on the host (config copies, workspace path, flags).
           stage = "${home}/.agent-vm";
           # Same path as the host's cargo target-dir, so host artifacts stay fresh.
@@ -86,10 +90,18 @@
               opencode = pkgs.stdenv.mkDerivation rec {
                 pname = "opencode";
                 version = "2.5.1";
-                src = pkgs.fetchurl {
-                  url = "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz";
-                  hash = "sha256-RPufs95hHJjqQqH1tfwBaVIET2mvr9OSuG+Ge2QpHe8=";
-                };
+                src =
+                  let
+                    arch = if system == "aarch64-linux" then "arm64" else "x64";
+                    hashes = {
+                      x64 = "sha256-RPufs95hHJjqQqH1tfwBaVIET2mvr9OSuG+Ge2QpHe8=";
+                      arm64 = "sha256-avwblTEnOBUYCCYi4ziuxT1PEfSEDZnDEj47iEXyM3I=";
+                    };
+                  in
+                  pkgs.fetchurl {
+                    url = "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-${arch}.tar.gz";
+                    hash = hashes.${arch};
+                  };
                 sourceRoot = ".";
                 dontStrip = true; # bun single-file binary: stripping drops the embedded app
                 nativeBuildInputs = [
@@ -215,8 +227,8 @@
                 script = ''
                   while sleep 1; do
                     want=$(cat ${stage}/winsize 2>/dev/null) || continue
-                    [ "$(stty -F /dev/ttyS0 size)" = "$want" ] && continue
-                    stty -F /dev/ttyS0 rows "''${want% *}" cols "''${want#* }"
+                    [ "$(stty -F /dev/${serialConsole} size)" = "$want" ] && continue
+                    stty -F /dev/${serialConsole} rows "''${want% *}" cols "''${want#* }"
                   done
                 '';
               };
@@ -276,8 +288,8 @@
                 };
               };
               environment.loginShellInit = ''
-                # Only for a human at the console; `vm run` logs in on ttyS0 too, but without the `tty` marker.
-                if [ "$(tty)" = /dev/ttyS0 ] && [ -f ${stage}/tty ]; then
+                # Only for a human at the console; `vm run` logs in on the console too, but without the `tty` marker.
+                if [ "$(tty)" = /dev/${serialConsole} ] && [ -f ${stage}/tty ]; then
                   . ${stage}/termenv
                   if [ -f ${stage}/cmd ] && [ -z "''${AGENT_VM_STARTED:-}" ]; then
                     export AGENT_VM_STARTED=1
@@ -305,7 +317,7 @@
                 before = [
                   "multi-user.target"
                   "getty.target"
-                  "serial-getty@ttyS0.service"
+                  "serial-getty@${serialConsole}.service"
                 ];
                 unitConfig.RequiresMountsFor = [
                   stage
@@ -334,13 +346,14 @@
             system.extraDependencies = map (s: s.inputDerivation) devShells;
           };
 
+          # A headless host has no unlocked keyring, so a 0600 file in the secrets dir wins over it.
           keyringSecret = name: {
-            command = "secret-tool lookup service agent-vm key ${name}";
+            command = "f=\"$HOME/.config/agent-vm/secrets/${name}\"; if [ -r \"$f\" ]; then cat \"$f\"; else secret-tool lookup service agent-vm key ${name}; fi";
             target.envName = name;
           };
 
           host = nix-vm.lib.mkStandaloneHost {
-            inherit inputs;
+            inherit inputs system;
             modules = [
               {
                 custom.username = user;
@@ -401,7 +414,7 @@
         (nix-vm.lib.mkMicrovmFleet {
           inherit inputs;
           hosts.host = {
-            system = "x86_64-linux";
+            inherit system;
             class = "nixos";
           };
           builtHosts.host = host;

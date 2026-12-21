@@ -7,18 +7,20 @@ Run Claude Code, opencode or any command in a [nix-vm](https://github.com/majchr
 - **Nix** with flakes enabled.
 - **`/dev/kvm`** accessible to your user (`ls -l /dev/kvm`).
 - **Unprivileged user namespaces** (virtiofsd runs unprivileged). Fedora allows them by default; Ubuntu 23.10+ restricts them through AppArmor.
-- **x86_64** host (the opencode binary is linux-x64).
-- **`secret-tool`** (libsecret) for the tokens.
+- **x86_64** or **aarch64** Linux host. The guest has the host's architecture. aarch64 was built for Asahi (16K-page host kernel, 4K-page guest).
+- **`secret-tool`** (libsecret) for the tokens, or plain files on a headless host (below).
 
 ## Setup
 
 ```sh
 ln -s "$PWD/agent-vm" ~/.local/bin/agent-vm
-agent-vm setup ~/src/myproject                  # each arg: a flake whose devShells.x86_64-linux.default is baked in
+agent-vm setup ~/src/myproject                  # each arg: a flake whose devShells.<host system>.default is baked in
 # Secrets live in the keyring; each launch fetches them on the host and injects them as env vars.
 secret-tool store --label 'agent-vm GH_TOKEN' service agent-vm key GH_TOKEN                # fine-grained PAT
 secret-tool store --label 'agent-vm claude' service agent-vm key CLAUDE_CODE_OAUTH_TOKEN   # from `claude setup-token`
 ```
+
+A readable `~/.config/agent-vm/secrets/NAME` (mode `0600`) wins over the keyring, for hosts with no unlocked keyring.
 
 More secrets: store each under `service agent-vm key NAME` and list it in `local/flake.nix` as `extraSecrets = [ "NAME" ];`. The guest gets it as env var `NAME`.
 
