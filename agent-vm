@@ -18,7 +18,7 @@ usage: agent-vm setup [--force] [--vcpu N] [--mem MiB] [--nix-vm FLAKEREF] [DEVS
        agent-vm update-deps
        agent-vm [-w DIR] [--force] [--yolo] [--no-secrets] [--no-update] [--timeout SECS] <command> [args...]
   setup           write the machine config to local/ (DEVSHELL: flake dir or ref whose
-                  devShells.x86_64-linux.default is baked into the guest)
+                  devShells.<host system>.default is baked into the guest)
   update-deps     bump flake inputs, pin Claude Code and opencode to the host's versions,
                   then build a bare VM to check (run on the host)
   claude [args]   Claude in the VM; with -p/--print it runs headless, otherwise interactive TUI
@@ -48,7 +48,8 @@ flake_ref() {
 }
 
 setup() {
-    local force=0 vcpu mem nix_vm="" shells=() inputs="" names="" i
+    local force=0 vcpu mem nix_vm="" shells=() inputs="" names="" i system
+    system=$(nix eval --impure --raw --expr builtins.currentSystem)
     vcpu=$(nproc) mem=$(awk '/MemTotal/ { print int($2 / 2048) }' /proc/meminfo)
     while [[ $# -gt 0 ]]; do
         case $1 in
@@ -79,12 +80,13 @@ $inputs  };
 
   outputs = inputs: {
     packages = inputs.agent-vm.lib.mkAgentVm {
+      system = "$system";
       user = "$(id -un)";
       home = "$HOME";
       configDir = "$CONFIG_DIR";
       vcpu = $vcpu;
       mem = $mem;
-      devShells = map (i: i.devShells.x86_64-linux.default) (with inputs; [$names ]);
+      devShells = map (i: i.devShells.$system.default) (with inputs; [$names ]);
       # extraModules = [ ({ pkgs, ... }: { environment.systemPackages = [ pkgs.htop ]; }) ];
       # extraSecrets = [ "HASS_TOKEN" ];
     };
@@ -102,7 +104,7 @@ EOF
 # Pin guest Claude Code and opencode to the host's versions. Runs on every launch, so it fetches only
 # when a version changed and never fails the launch: a missing tool or no network keeps the old pin.
 sync_agents() {
-    local claude opencode manifest hash oc_config=${XDG_CONFIG_HOME:-$HOME/.config}/opencode
+    local claude opencode manifest arch hash hashes=() oc_config=${XDG_CONFIG_HOME:-$HOME/.config}/opencode
     claude=$(claude --version 2>/dev/null | cut -d' ' -f1) || true
     if [[ -n $claude && $claude != "$(jq -r .version "$SELF_DIR/claude-manifest.json")" ]]; then
         if manifest=$(curl -fsSL "https://downloads.claude.ai/claude-code-releases/$claude/manifest.json"); then
@@ -121,13 +123,19 @@ sync_agents() {
         opencode=${opencode#[~^]}
     fi
     if [[ -n $opencode ]] && ! grep -q "version = \"$opencode\"" "$SELF_DIR/flake.nix"; then
-        hash=$(nix store prefetch-file --json \
-            "https://github.com/anomalyco/opencode/releases/download/v$opencode/opencode-linux-x64.tar.gz" 2>/dev/null |
-            jq -r .hash) || hash=""
-        if [[ -n $hash ]]; then
+        # Both arches move together, so the pin builds on x86_64 and aarch64 hosts alike.
+        for arch in x64 arm64; do
+            hash=$(nix store prefetch-file --json \
+                "https://github.com/anomalyco/opencode/releases/download/v$opencode/opencode-linux-$arch.tar.gz" 2>/dev/null |
+                jq -r .hash) || hash=""
+            [[ -n $hash ]] || break
+            hashes+=("s|$arch = \"[^\"]+\"|$arch = \"$hash\"|")
+        done
+        if [[ ${#hashes[@]} == 2 ]]; then
             sed -i -E "/pname = \"opencode\"/,/hash = /{
                 s|version = \"[^\"]+\"|version = \"$opencode\"|
-                s|hash = \"[^\"]+\"|hash = \"$hash\"|
+                ${hashes[0]}
+                ${hashes[1]}
             }" "$SELF_DIR/flake.nix"
             echo "agent-vm: guest opencode pinned to host's $opencode" >&2
         else
@@ -145,7 +153,7 @@ update_deps() {
 
     # Build a bare VM from this repo's own lock, independent of the machine config in local/.
     nix build --no-link --impure --expr \
-        '((builtins.getFlake (toString ./.)).lib.mkAgentVm { user = "check"; configDir = "/nonexistent"; }).x86_64-linux.microvm-agent'
+        'let system = builtins.currentSystem; in ((builtins.getFlake (toString ./.)).lib.mkAgentVm { inherit system; user = "check"; configDir = "/nonexistent"; }).${system}.microvm-agent'
     echo "agent-vm: VM build ok" >&2
     git --no-pager diff --stat
 }
@@ -280,7 +288,10 @@ save_sessions() {
     rm -rf "$oc_sessions" && mv "$tmp" "$oc_sessions"
 }
 # A dedicated ssh-agent holds only the agent key; the guest gets signatures over vsock, never the key.
-ssh_key=${XDG_CONFIG_HOME:-$HOME/.config}/agent-vm/ssh/id_ed25519
+ssh_dir=${XDG_CONFIG_HOME:-$HOME/.config}/agent-vm/ssh
+# A FIDO key handle wins: each signature then needs PIN/touch, prompted on the host via SSH_ASKPASS.
+ssh_key=$ssh_dir/id_ed25519_sk
+[[ -f $ssh_key ]] || ssh_key=$ssh_dir/id_ed25519
 ssh_sock=${XDG_RUNTIME_DIR:-$HOME/.cache/agent-vm}/agent-vm-ssh.sock
 # nix-vm's relay outlives the VM, so the key leaves the agent once no launch uses it.
 drop_ssh_key() {

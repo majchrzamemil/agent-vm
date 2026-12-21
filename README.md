@@ -7,18 +7,20 @@ Run Claude Code, opencode or any command in a [nix-vm](https://github.com/majchr
 - **Nix** with flakes enabled.
 - **`/dev/kvm`** accessible to your user (`ls -l /dev/kvm`).
 - **Unprivileged user namespaces** (virtiofsd runs unprivileged). Fedora allows them by default; Ubuntu 23.10+ restricts them through AppArmor.
-- **x86_64** host (the opencode binary is linux-x64).
-- **`secret-tool`** (libsecret) for the tokens.
+- **x86_64** or **aarch64** Linux host. The guest has the host's architecture. aarch64 was built for Asahi (16K-page host kernel, 4K-page guest).
+- **`secret-tool`** (libsecret) for the tokens, or plain files on a headless host (below).
 
 ## Setup
 
 ```sh
 ln -s "$PWD/agent-vm" ~/.local/bin/agent-vm
-agent-vm setup ~/src/myproject                  # each arg: a flake whose devShells.x86_64-linux.default is baked in
+agent-vm setup ~/src/myproject                  # each arg: a flake whose devShells.<host system>.default is baked in
 # Secrets live in the keyring; each launch fetches them on the host and injects them as env vars.
 secret-tool store --label 'agent-vm GH_TOKEN' service agent-vm key GH_TOKEN                # fine-grained PAT
 secret-tool store --label 'agent-vm claude' service agent-vm key CLAUDE_CODE_OAUTH_TOKEN   # from `claude setup-token`
 ```
+
+A readable `~/.config/agent-vm/secrets/NAME` (mode `0600`) wins over the keyring, for hosts with no unlocked keyring.
 
 More secrets: store each under `service agent-vm key NAME` and list it in `local/flake.nix` as `extraSecrets = [ "NAME" ];`. The guest gets it as env var `NAME`.
 
@@ -29,6 +31,7 @@ mkdir -p ~/.config/agent-vm/ssh
 ssh-keygen -t ed25519 -f ~/.config/agent-vm/ssh/id_ed25519 -C agent-vm
 ```
 
+- YubiKey instead: put the FIDO key handle at `~/.config/agent-vm/ssh/id_ed25519_sk` (it wins over `id_ed25519`). The handle is useless without the token; every guest signature needs touch, plus PIN with `verify-required`. The dedicated agent prompts on the host through `SSH_ASKPASS`, which must be set where you run `agent-vm`. The agent keeps the environment of the launch that started it.
 - Each launch loads it into a separate `ssh-agent` (`$XDG_RUNTIME_DIR/agent-vm-ssh.sock`), which nix-vm forwards over vsock. The key file never enters the guest, so the guest can sign while it runs but cannot copy the key.
 - The host's own `SSH_AUTH_SOCK` is never forwarded. The key is removed from the dedicated agent when the last launch using it exits; a passphrase-protected key prompts on each first load.
 - `--no-secrets` leaves the agent out.
@@ -68,6 +71,7 @@ Headless runs stop after `--timeout` seconds (default 4 h).
 **Pasting screenshots:** in an interactive `agent-vm claude` or `agent-vm opencode`, Ctrl+V pastes the host clipboard's image.
 
 - The guest's `xclip` is a shim. On request, the launcher reads the host clipboard (`wl-paste` on Wayland, else `xclip`) and passes only an `image/png` through the stage.
+- opencode reads the clipboard natively over X11. Its wrapper points it at a guest Xvfb (`:0`), whose clipboard owner answers each read through the same shim.
 - Text paste goes through the terminal as usual. Copying out of the guest uses the terminal too (OSC 52).
 - While an interactive session runs, anything in the guest can request the current clipboard image, not only your Ctrl+V.
 
