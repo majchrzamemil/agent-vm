@@ -300,8 +300,11 @@ drop_ssh_key() {
     fi
     ssh-add -D 2> /dev/null || true
 }
-# Set only after restoring, so an early abort never saves a partial stage. Runs on SIGHUP/SIGTERM too.
-trap 'save_sessions || true; rm -rf "$runtime_dir"; drop_ssh_key' EXIT
+# Set only after restoring, so an early abort never saves a partial stage. Runs on SIGHUP/SIGTERM too;
+# a stop signals the whole group at once, and a second signal must not kill the save half-way.
+trap 'trap "" HUP TERM INT; save_sessions || true; rm -rf "$runtime_dir"; drop_ssh_key' EXIT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
 
 # Only regular top-level *.md files count, so planted symlinks or binaries never reach the host.
 review_memory() {
